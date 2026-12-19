@@ -90,7 +90,8 @@ class Day12Activity : AppCompatActivity() {
             "暖色调" to GlSurfaceProcessor.FILTER_WARM,
             "冷色调" to GlSurfaceProcessor.FILTER_COOL,
             "反色" to GlSurfaceProcessor.FILTER_INVERT,
-            "黑白" to GlSurfaceProcessor.FILTER_BLACK_WHITE
+            "黑白" to GlSurfaceProcessor.FILTER_BLACK_WHITE,
+            "LUT" to GlSurfaceProcessor.FILTER_LUT
         ).forEach { (filterName, filterType) ->
             val menuItem = TextView(this).apply {
                 text = filterName
@@ -101,7 +102,7 @@ class Day12Activity : AppCompatActivity() {
                 isClickable = true
                 setOnClickListener {
                     if (::glSurfaceProcessor.isInitialized) {
-
+                        glSurfaceProcessor.setFilter(filterType)
                     }
                     filterPopupWindow?.dismiss()
                 }

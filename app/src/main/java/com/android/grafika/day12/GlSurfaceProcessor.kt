@@ -1,6 +1,7 @@
 package com.android.grafika.day12
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
@@ -76,6 +77,13 @@ class GlSurfaceProcessor(
 
     private val inputMatrix = FloatArray(16)
     private val outputMatrix = FloatArray(16)
+
+    fun setFilter(filterType: Int) {
+        glHandler.post {
+            if (shuttingDown) return@post
+            currentFilterType = filterType
+        }
+    }
 
     override fun onInputSurface(request: SurfaceRequest) {
         if (shuttingDown) {
@@ -201,6 +209,10 @@ class GlSurfaceProcessor(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, input.textureId)
         GLES20.glUniform1i(textureHandle, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTextureId)
+        GLES20.glUniform1i(lutTextureHandle, 1)
+
         GLES20.glUniform1i(filterTypeHandle, currentFilterType)
         GLES20.glUniform1f(intensityHandle, 1.0f)
 
@@ -305,7 +317,7 @@ class GlSurfaceProcessor(
                 "绑定 EGL Context 失败：${eglError()}"
             }
 
-            lutTextureId = loadLutTexture(context, "")
+            lutTextureId = loadLutTexture(context, "lut/lut_sea.png")
 
             program = GlUtil.createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
             check(program != 0) { "创建 OpenGL Program 失败" }
@@ -460,45 +472,63 @@ class GlSurfaceProcessor(
     }
 
     private fun loadLutTexture(context: Context, fileName: String): Int {
+        val options = BitmapFactory.Options().apply {
+            inScaled = false
+            inPremultiplied = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
         val bitmap = context.assets.open(fileName).use {
-            BitmapFactory.decodeStream(it)
+            BitmapFactory.decodeStream(it, null, options)
         } ?: error("无法读取 LUT 图片：$fileName")
 
-        require(bitmap.width == 512 && bitmap.height == 512) {
-            "LUT 图片尺寸必须是 512×512"
-        }
-
         val textures = IntArray(1)
-        GLES20.glGenTextures(1, textures, 0)
-        check(textures[0] != 0) { "创建 LUT 纹理失败" }
 
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[0])
-        GLES20.glTexParameteri(
-            GLES20.GL_TEXTURE_2D,
-            GLES20.GL_TEXTURE_MIN_FILTER,
-            GLES20.GL_LINEAR
-        )
-        GLES20.glTexParameteri(
-            GLES20.GL_TEXTURE_2D,
-            GLES20.GL_TEXTURE_MAG_FILTER,
-            GLES20.GL_LINEAR
-        )
-        GLES20.glTexParameteri(
-            GLES20.GL_TEXTURE_2D,
-            GLES20.GL_TEXTURE_WRAP_S,
-            GLES20.GL_CLAMP_TO_EDGE
-        )
-        GLES20.glTexParameteri(
-            GLES20.GL_TEXTURE_2D,
-            GLES20.GL_TEXTURE_WRAP_T,
-            GLES20.GL_CLAMP_TO_EDGE
-        )
+        try {
+            require(bitmap.width == 512 && bitmap.height == 512) {
+                "LUT 图片尺寸必须是 512×512"
+            }
 
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
-        bitmap.recycle()
+            GLES20.glGenTextures(1, textures, 0)
+            check(textures[0] != 0) { "创建 LUT 纹理失败" }
 
-        return textures[0]
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[0])
+
+            // 红色和绿色通道通过双线性采样进行插值
+            GLES20.glTexParameteri(
+                GLES20.GL_TEXTURE_2D,
+                GLES20.GL_TEXTURE_MIN_FILTER,
+                GLES20.GL_LINEAR
+            )
+            GLES20.glTexParameteri(
+                GLES20.GL_TEXTURE_2D,
+                GLES20.GL_TEXTURE_MAG_FILTER,
+                GLES20.GL_LINEAR
+            )
+            GLES20.glTexParameteri(
+                GLES20.GL_TEXTURE_2D,
+                GLES20.GL_TEXTURE_WRAP_S,
+                GLES20.GL_CLAMP_TO_EDGE
+            )
+            GLES20.glTexParameteri(
+                GLES20.GL_TEXTURE_2D,
+                GLES20.GL_TEXTURE_WRAP_T,
+                GLES20.GL_CLAMP_TO_EDGE
+            )
+
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+            GlUtil.checkGlError("上传 LUT 纹理")
+            return textures[0]
+        } catch (e: Exception) {
+            if (textures[0] != 0) {
+                GLES20.glDeleteTextures(1, textures, 0)
+            }
+            throw e
+        } finally {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            bitmap.recycle()
+        }
     }
 
     private class InputResources(
@@ -525,6 +555,7 @@ class GlSurfaceProcessor(
         const val FILTER_COOL = 4
         const val FILTER_INVERT = 5
         const val FILTER_BLACK_WHITE = 6
+        const val FILTER_LUT = 7
 
         private val VERTEX_SHADER = """
             attribute vec4 aPosition;
@@ -553,6 +584,8 @@ class GlSurfaceProcessor(
             
             // 滤镜参数
             uniform float uIntensity;  // 滤镜强度 0.0 - 1.0
+            
+            uniform sampler2D uLut;
             
             // RGB 转 HSV
             vec3 rgb2hsv(vec3 c) {
@@ -611,6 +644,39 @@ class GlSurfaceProcessor(
                 return vec4(vec3(bw), color.a);
             }
             
+            vec4 applyLut(vec4 color) {
+                vec3 rgb = clamp(color.rgb, 0.0, 1.0);
+
+                // 蓝色通道决定相邻的两个切片
+                float blueIndex = rgb.b * 63.0;
+                float slice0 = floor(blueIndex);
+                float slice1 = min(slice0 + 1.0, 63.0);
+
+                vec2 tile0 = vec2(
+                    mod(slice0, 8.0),
+                    floor(slice0 / 8.0)
+                );
+                vec2 tile1 = vec2(
+                    mod(slice1, 8.0),
+                    floor(slice1 / 8.0)
+                );
+
+                // 从分块的第一个像素中心采样到最后一个像素中心，
+                // 避免双线性采样混入相邻分块的颜色
+                vec2 offset = vec2(0.5 / 512.0)
+                    + rgb.rg * (63.0 / 512.0);
+
+                vec2 uv0 = tile0 / 8.0 + offset;
+                vec2 uv1 = tile1 / 8.0 + offset;
+
+                vec3 mapped0 = texture2D(uLut, uv0).rgb;
+                vec3 mapped1 = texture2D(uLut, uv1).rgb;
+
+                // 蓝色通道的插值由这里完成
+                vec3 mapped = mix(mapped0, mapped1, fract(blueIndex));
+                return vec4(mapped, color.a);
+            }
+            
             void main() {
                 vec4 color = texture2D(uTexture, vTexCoord);
                 vec4 filtered;
@@ -636,6 +702,8 @@ class GlSurfaceProcessor(
                 } else if (uFilterType == 6) {
                     // 黑白
                     filtered = blackWhite(color);
+                } else if (uFilterType == 7) {
+                    filtered = applyLut(color);
                 } else {
                     filtered = color;
                 }

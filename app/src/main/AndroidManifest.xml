@@ -41,7 +41,7 @@
             android:name="com.android.grafika.MainActivity"
             android:label="@string/app_name"></activity>
         <activity
-            android:name="com.android.grafika.day11.Day11Activity"
+            android:name="com.android.grafika.day12.Day12Activity"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/GLTheme">
